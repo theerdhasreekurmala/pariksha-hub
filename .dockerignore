@@ -1,0 +1,9 @@
+node_modules
+**/node_modules
+.git
+*.bundle
+dist
+coverage
+*.log
+.env
+.env.*
