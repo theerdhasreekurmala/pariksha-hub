@@ -1,0 +1,11 @@
+{
+  "name": "@ph/admissions",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "api": "tsx src/api.ts",
+    "worker": "tsx src/worker.ts",
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": { "@ph/shared": "*" }
+}
