@@ -26,3 +26,8 @@ The gateway's reverse proxy uses `node:http` directly, so no proxy library.
 | # | Scenario | Status |
 |---|---|---|
 | — | (lanes fill this in honestly: pass / partial / not built) | |
+| 1 | Payment timeout + duplicate success (admissions) | **pass** — `s01` + `npm run scenario -- 1 --seed 42` |
+| 2 | Deterministic allocation, 20k (admissions) | **pass** — `s02` + `npm run scenario -- 2 --seed 42` (47 s); `--size 900000` not run |
+| 3 | Cancel a centre (admissions) | **partial** — code + `s03` written; not run yet (Docker host unresponsive) |
+| 4 | Card worker killed halfway (admissions) | **partial** — code + `s04` written; first run: kill + restart happened but batch did not finish in 300 s; chunk loading/parallelism then improved, re-run blocked by Docker host |
+| 5 | Photo priority (admissions) | **partial** — code + `s05` written; not run yet (Docker host unresponsive) |

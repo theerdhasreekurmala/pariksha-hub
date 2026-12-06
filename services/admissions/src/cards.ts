@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
 import { emit, log, now, redis, s3 } from "@ph/shared";
@@ -60,26 +60,37 @@ async function renderPdf(c: CardData): Promise<Buffer> {
   return Buffer.concat(parts);
 }
 
-async function currentState(candidateId: string) {
-  const [row] = await db
-    .select({
-      fullName: applications.fullName,
-      dob: applications.dob,
-      photoVersion: applications.photoVersion,
-      seatId: seatAllocations.id,
-      centreId: seatAllocations.centreId,
-      shift: seatAllocations.shift,
-      seatNo: seatAllocations.seatNo,
-      accessible: seatAllocations.accessible,
-      centreName: centres.name,
-      city: centres.city,
-    })
+const stateColumns = {
+  candidateId: applications.candidateId,
+  fullName: applications.fullName,
+  dob: applications.dob,
+  photoVersion: applications.photoVersion,
+  seatId: seatAllocations.id,
+  centreId: seatAllocations.centreId,
+  shift: seatAllocations.shift,
+  seatNo: seatAllocations.seatNo,
+  accessible: seatAllocations.accessible,
+  centreName: centres.name,
+  city: centres.city,
+};
+
+function stateQuery() {
+  return db
+    .select(stateColumns)
     .from(applications)
     .innerJoin(seatAllocations, and(eq(seatAllocations.candidateId, applications.candidateId), eq(seatAllocations.isActive, true)))
-    .innerJoin(centres, eq(centres.id, seatAllocations.centreId))
-    .where(eq(applications.candidateId, candidateId));
+    .innerJoin(centres, eq(centres.id, seatAllocations.centreId));
+}
+type State = Awaited<ReturnType<typeof stateQuery>>[number];
+type Card = typeof admitCards.$inferSelect;
+
+async function currentState(candidateId: string): Promise<State | undefined> {
+  const [row] = await stateQuery().where(eq(applications.candidateId, candidateId));
   return row;
 }
+
+const matches = (c: Card | undefined, st: State) =>
+  !!c && c.status === "valid" && c.photoVersion === st.photoVersion && c.centreId === st.centreId && c.shift === st.shift && c.seatNo === st.seatNo;
 
 export type EnsureResult = "generated" | "unchanged" | "no-seat";
 
@@ -88,20 +99,35 @@ export type EnsureResult = "generated" | "unchanged" | "no-seat";
  * Idempotent: re-running after a crash finds the card (or regenerates the same id/key).
  * Older valid cards are invalidated in the same transaction and AdmitCardInvalidated is emitted.
  */
-export async function ensureCard(candidateId: string, reason = "superseded"): Promise<EnsureResult> {
+export async function ensureCard(
+  candidateId: string,
+  reason = "superseded",
+  preloaded?: { state: State | undefined; cards: Card[] },
+): Promise<EnsureResult> {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const st = await currentState(candidateId);
-    if (!st) return "no-seat";
-    const cards = await db.select().from(admitCards).where(eq(admitCards.candidateId, candidateId)).orderBy(desc(admitCards.version));
-    const valid = cards.find((c) => c.status === "valid");
-    const matches = (c: typeof valid) =>
-      !!c && c.photoVersion === st.photoVersion && c.centreId === st.centreId && c.shift === st.shift && c.seatNo === st.seatNo;
-    if (matches(valid)) return "unchanged";
+    const st = attempt === 0 && preloaded ? preloaded.state : await currentState(candidateId);
+    if (!st) {
+      // No live seat any more (e.g. centre cancelled and no capacity left): no card may stay valid.
+      await db.transaction(async (tx) => {
+        const gone = await tx
+          .update(admitCards)
+          .set({ status: "invalid", invalidatedReason: reason, invalidatedAt: iso() })
+          .where(and(eq(admitCards.candidateId, candidateId), eq(admitCards.status, "valid")))
+          .returning({ cardId: admitCards.cardId });
+        for (const old of gone) await emit(tx, "AdmitCardInvalidated", 1, { candidateId, cardId: old.cardId, reason });
+      });
+      return "no-seat";
+    }
+    const cards =
+      attempt === 0 && preloaded
+        ? preloaded.cards
+        : await db.select().from(admitCards).where(eq(admitCards.candidateId, candidateId)).orderBy(desc(admitCards.version));
+    if (matches(cards.find((c) => c.status === "valid"), st)) return "unchanged";
 
     // An earlier attempt may have written the object but not the row: reuse the next version id.
     const version = (cards[0]?.version ?? 0) + 1;
     const cardId = cardIdFor(candidateId, version);
-    const pdf = await renderPdf({ cardId, version, candidateId, ...st });
+    const pdf = await renderPdf({ cardId, version, ...st });
     await s3.put("admit-cards", cardObjectKey(candidateId, version), pdf, "application/pdf");
 
     const outcome = await db.transaction(async (tx) => {
@@ -176,15 +202,32 @@ export interface ChunkJob {
   candidateIds: string[];
 }
 
+const CHUNK_PARALLELISM = 6;
+
 export async function processChunk(job: ChunkJob) {
+  // Two queries for the whole chunk instead of two per candidate.
+  const states = new Map((await stateQuery().where(inArray(applications.candidateId, job.candidateIds))).map((r) => [r.candidateId, r]));
+  const cardsBy = new Map<string, Card[]>();
+  const existing = await db
+    .select()
+    .from(admitCards)
+    .where(inArray(admitCards.candidateId, job.candidateIds))
+    .orderBy(desc(admitCards.version));
+  for (const c of existing) cardsBy.set(c.candidateId, [...(cardsBy.get(c.candidateId) ?? []), c]);
+
   let generated = 0;
-  for (const candidateId of job.candidateIds) {
-    const res = await ensureCard(candidateId, "superseded");
-    if (res === "generated") {
-      generated++;
-      await maybeCrash();
+  let next = 0;
+  const lane = async () => {
+    while (next < job.candidateIds.length) {
+      const candidateId = job.candidateIds[next++]!;
+      const res = await ensureCard(candidateId, "superseded", { state: states.get(candidateId), cards: cardsBy.get(candidateId) ?? [] });
+      if (res === "generated") {
+        generated++;
+        await maybeCrash();
+      }
     }
-  }
+  };
+  await Promise.all(Array.from({ length: CHUNK_PARALLELISM }, lane));
   await db.transaction(async (tx) => {
     await tx
       .insert(admitCardChunks)
