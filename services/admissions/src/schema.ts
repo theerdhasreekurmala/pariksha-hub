@@ -2,12 +2,13 @@
 // Add tables here, then run `npm run db:generate -w @ph/admissions` to create a migration in ../drizzle.
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   bigserial,
   boolean,
   index,
   integer,
-  jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -15,21 +16,21 @@ import {
 
 export { outboxTable, inboxTable } from "@ph/shared";
 
-export const centresTable = pgTable(
-  "centres",
-  {
-    id: text("id").primaryKey(),
-    name: text("name").notNull(),
-    city: text("city").notNull(),
-    capacity: integer("capacity").notNull(),
-    accessibleSeats: integer("accessible_seats").notNull().default(0),
-    active: boolean("active").notNull().default(true),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
-  },
-  (t) => [index("centres_city_active_idx").on(t.city, t.active)],
-);
+const ts = (name: string) => timestamp(name, { withTimezone: true, mode: "string" });
 
-export const applicationsTable = pgTable(
+/** Exam centre. Every centre runs all three shifts with `seatsPerShift` seats; seats 1..accessibleSeats are ground-floor/scribe. */
+export const centres = pgTable("centres", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  city: text("city").notNull(),
+  seatsPerShift: integer("seats_per_shift").notNull(),
+  accessibleSeats: integer("accessible_seats").notNull().default(0),
+  active: boolean("active").notNull().default(true),
+  cancelledReason: text("cancelled_reason"),
+  createdAt: ts("created_at").notNull(),
+});
+
+export const applications = pgTable(
   "applications",
   {
     id: text("id").primaryKey(),
@@ -38,145 +39,136 @@ export const applicationsTable = pgTable(
     dob: text("dob").notNull(),
     category: text("category").notNull().default("GEN"),
     feeWaived: boolean("fee_waived").notNull().default(false),
-    feeAmount: integer("fee_amount").notNull().default(5000),
+    feeAmount: integer("fee_amount").notNull(),
     pref1: text("pref1").notNull(),
     pref2: text("pref2").notNull(),
     pref3: text("pref3").notNull(),
     needsAccessible: boolean("needs_accessible").notNull().default(false),
-    photoKey: text("photo_key"),
     photoVersion: integer("photo_version").notNull().default(1),
+    photoKey: text("photo_key"),
     status: text("status").notNull().default("submitted"),
+    // unpaid -> pending -> paid ; or waived. Never moves backwards once paid.
     paymentStatus: text("payment_status").notNull().default("unpaid"),
-    appliedAt: timestamp("applied_at", { withTimezone: true, mode: "string" }).notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+    appliedAt: ts("applied_at").notNull(),
+    createdAt: ts("created_at").notNull(),
+    updatedAt: ts("updated_at").notNull(),
   },
-  (t) => [
-    index("applications_eligible_order_idx").on(t.paymentStatus, t.needsAccessible, t.appliedAt, t.candidateId),
-  ],
+  (t) => [index("applications_payment_idx").on(t.paymentStatus)],
 );
 
-export const paymentOrdersTable = pgTable(
+/** One order per application, id `fee-<applicationId>`. */
+export const paymentOrders = pgTable(
   "payment_orders",
   {
     orderId: text("order_id").primaryKey(),
-    applicationId: text("application_id")
-      .notNull()
-      .unique()
-      .references(() => applicationsTable.id, { onDelete: "cascade" }),
+    applicationId: text("application_id").notNull().unique(),
     amount: integer("amount").notNull(),
-    status: text("status").notNull().default("pending"),
+    status: text("status").notNull().default("pending"), // pending | paid
     gatewayStatus: text("gateway_status"),
-    callbackStatus: text("callback_status"),
+    callbackCount: integer("callback_count").notNull().default(0),
     disagreement: boolean("disagreement").notNull().default(false),
     reconcileAttempts: integer("reconcile_attempts").notNull().default(0),
-    settledAt: timestamp("settled_at", { withTimezone: true, mode: "string" }),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+    settledBy: text("settled_by"),
+    settledAt: ts("settled_at"),
+    createdAt: ts("created_at").notNull(),
+    updatedAt: ts("updated_at").notNull(),
   },
-  (t) => [index("payment_orders_pending_idx").on(t.status, t.updatedAt)],
+  (t) => [index("payment_orders_status_idx").on(t.status, t.updatedAt)],
 );
 
-export const paymentLedgerTable = pgTable(
+export const paymentLedger = pgTable(
   "payment_ledger",
   {
     id: bigserial("id", { mode: "number" }).primaryKey(),
-    applicationId: text("application_id")
-      .notNull()
-      .references(() => applicationsTable.id, { onDelete: "cascade" }),
+    applicationId: text("application_id").notNull(),
     orderId: text("order_id").notNull(),
-    kind: text("kind").notNull(),
+    kind: text("kind").notNull(), // fee
     amount: integer("amount").notNull(),
-    source: text("source").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    source: text("source").notNull(), // callback | reconcile | create
+    createdAt: ts("created_at").notNull(),
   },
   (t) => [uniqueIndex("payment_ledger_app_kind_uidx").on(t.applicationId, t.kind)],
 );
 
-export const allocationRunsTable = pgTable("allocation_runs", {
+export const allocationRuns = pgTable("allocation_runs", {
   id: text("id").primaryKey(),
-  status: text("status").notNull().default("queued"),
+  kind: text("kind").notNull().default("full"), // full | centre-cancel
+  parentRunId: text("parent_run_id"),
+  status: text("status").notNull().default("queued"), // queued | running | done | failed
   dryRun: boolean("dry_run").notNull().default(false),
-  publishRoster: boolean("publish_roster").notNull().default(true),
-  shifts: jsonb("shifts").$type<string[]>().notNull(),
   totalCandidates: integer("total_candidates").notNull().default(0),
-  allocatedCount: integer("allocated_count").notNull().default(0),
-  unallocatedCount: integer("unallocated_count").notNull().default(0),
+  allocated: integer("allocated").notNull().default(0),
+  unallocated: integer("unallocated").notNull().default(0),
   digest: text("digest"),
+  rosterChunks: integer("roster_chunks").notNull().default(0),
   error: text("error"),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
-  completedAt: timestamp("completed_at", { withTimezone: true, mode: "string" }),
+  createdAt: ts("created_at").notNull(),
+  completedAt: ts("completed_at"),
 });
 
-export const seatAllocationsTable = pgTable(
+export const seatAllocations = pgTable(
   "seat_allocations",
   {
     id: bigserial("id", { mode: "number" }).primaryKey(),
-    runId: text("run_id")
-      .notNull()
-      .references(() => allocationRunsTable.id, { onDelete: "cascade" }),
+    runId: text("run_id").notNull(),
     candidateId: text("candidate_id").notNull(),
-    centreId: text("centre_id")
-      .notNull()
-      .references(() => centresTable.id),
+    centreId: text("centre_id").notNull(),
     shift: text("shift").notNull(),
     seatNo: integer("seat_no").notNull(),
-    isAccessible: boolean("is_accessible").notNull().default(false),
-    preferenceMatched: integer("preference_matched").notNull().default(0),
+    accessible: boolean("accessible").notNull().default(false),
+    prefRound: integer("pref_round").notNull(),
     isActive: boolean("is_active").notNull().default(true),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    createdAt: ts("created_at").notNull(),
   },
   (t) => [
-    uniqueIndex("seat_allocations_run_candidate_uidx").on(t.runId, t.candidateId),
-    uniqueIndex("seat_allocations_run_seat_uidx").on(t.runId, t.centreId, t.shift, t.seatNo),
-    uniqueIndex("seat_allocations_active_seat_uidx")
-      .on(t.centreId, t.shift, t.seatNo)
-      .where(sql`${t.isActive} = true`),
-    uniqueIndex("seat_allocations_active_candidate_uidx")
-      .on(t.candidateId)
-      .where(sql`${t.isActive} = true`),
-    index("seat_allocations_run_centre_idx").on(t.runId, t.centreId),
+    uniqueIndex("seat_run_candidate_uidx").on(t.runId, t.candidateId),
+    uniqueIndex("seat_run_seat_uidx").on(t.runId, t.centreId, t.shift, t.seatNo),
+    // The live seating: a seat holds one candidate, a candidate holds one seat.
+    uniqueIndex("seat_active_seat_uidx").on(t.centreId, t.shift, t.seatNo).where(sql`${t.isActive}`),
+    uniqueIndex("seat_active_candidate_uidx").on(t.candidateId).where(sql`${t.isActive}`),
   ],
 );
 
-export const admitCardBatchesTable = pgTable("admit_card_batches", {
+export const admitCardBatches = pgTable("admit_card_batches", {
   id: text("id").primaryKey(),
-  runId: text("run_id")
-    .notNull()
-    .references(() => allocationRunsTable.id, { onDelete: "cascade" }),
-  chunkSize: integer("chunk_size").notNull().default(500),
-  totalCandidates: integer("total_candidates").notNull().default(0),
-  totalChunks: integer("total_chunks").notNull().default(0),
-  completedChunks: integer("completed_chunks").notNull().default(0),
-  status: text("status").notNull().default("queued"),
-  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
-  completedAt: timestamp("completed_at", { withTimezone: true, mode: "string" }),
+  totalCandidates: integer("total_candidates").notNull(),
+  totalChunks: integer("total_chunks").notNull(),
+  status: text("status").notNull().default("running"), // running | done
+  createdAt: ts("created_at").notNull(),
+  completedAt: ts("completed_at"),
 });
 
-export const admitCardsTable = pgTable(
+/** One row per finished chunk; completion = count(*) so a re-run chunk is never double counted. */
+export const admitCardChunks = pgTable(
+  "admit_card_chunks",
+  {
+    batchId: text("batch_id").notNull(),
+    chunkNo: integer("chunk_no").notNull(),
+    generated: integer("generated").notNull(),
+    completedAt: ts("completed_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.batchId, t.chunkNo] })],
+);
+
+export const admitCards = pgTable(
   "admit_cards",
   {
     cardId: text("card_id").primaryKey(),
     candidateId: text("candidate_id").notNull(),
-    runId: text("run_id")
-      .notNull()
-      .references(() => allocationRunsTable.id, { onDelete: "cascade" }),
     version: integer("version").notNull(),
-    status: text("status").notNull().default("valid"),
+    status: text("status").notNull().default("valid"), // valid | invalid
     objectKey: text("object_key").notNull(),
-    centreId: text("centre_id")
-      .notNull()
-      .references(() => centresTable.id),
+    seatId: bigint("seat_id", { mode: "number" }).notNull(),
+    centreId: text("centre_id").notNull(),
     shift: text("shift").notNull(),
     seatNo: integer("seat_no").notNull(),
-    photoVersion: integer("photo_version").notNull().default(1),
+    photoVersion: integer("photo_version").notNull(),
     invalidatedReason: text("invalidated_reason"),
-    invalidatedAt: timestamp("invalidated_at", { withTimezone: true, mode: "string" }),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    invalidatedAt: ts("invalidated_at"),
+    createdAt: ts("created_at").notNull(),
   },
   (t) => [
     uniqueIndex("admit_cards_candidate_version_uidx").on(t.candidateId, t.version),
-    index("admit_cards_candidate_status_idx").on(t.candidateId, t.status),
-    index("admit_cards_run_status_idx").on(t.runId, t.status),
+    uniqueIndex("admit_cards_one_valid_uidx").on(t.candidateId).where(sql`${t.status} = 'valid'`),
   ],
 );
