@@ -148,6 +148,7 @@ services:
     environment:
       <<: *node-env
       SERVICE_NAME: gateway
+      PUBLIC_DEMO: ${PUBLIC_DEMO:-0}
     ports:
       - "8080:3000"
     depends_on:
