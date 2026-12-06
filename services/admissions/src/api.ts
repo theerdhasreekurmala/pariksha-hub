@@ -236,6 +236,10 @@ app.get("/admit-cards/batches/:id", requireRole(...STAFF), async (req, res) => {
     .select({ valid: sql<number>`count(*)::int` })
     .from(admitCards)
     .where(eq(admitCards.status, "valid"))) as [{ valid: number }];
+  if (batch.status !== "done" && done >= batch.totalChunks) {
+    await db.update(admitCardBatches).set({ status: "done", completedAt: iso() }).where(eq(admitCardBatches.id, batch.id));
+    batch.status = "done";
+  }
   res.json({ ...batch, completedChunks: done, validCards: valid });
 });
 

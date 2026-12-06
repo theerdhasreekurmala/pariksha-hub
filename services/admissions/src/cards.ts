@@ -189,8 +189,8 @@ async function maybeCrash() {
   if (!armed) return;
   const n = await r.incr("test:cards:sinceArm");
   if (n >= Number(armed)) {
-    await r.del("test:cards:crashAfter");
-    await r.incr("test:cards:crashes");
+    // Several cards run in parallel: only the one that disarms the switch records the crash.
+    if ((await r.del("test:cards:crashAfter")) === 1) await r.incr("test:cards:crashes");
     log.error({ afterCards: n }, "TEST: simulated worker kill in the middle of a card chunk");
     process.exit(137);
   }
@@ -229,6 +229,8 @@ export async function processChunk(job: ChunkJob) {
   };
   await Promise.all(Array.from({ length: CHUNK_PARALLELISM }, lane));
   await db.transaction(async (tx) => {
+    // Lock the batch row first so concurrent last chunks serialise and one of them sees the full count.
+    await tx.select({ id: admitCardBatches.id }).from(admitCardBatches).where(eq(admitCardBatches.id, job.batchId)).for("update");
     await tx
       .insert(admitCardChunks)
       .values({ batchId: job.batchId, chunkNo: job.chunkNo, generated, completedAt: iso() })

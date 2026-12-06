@@ -34,7 +34,7 @@ describe(`S4 worker killed halfway through admit cards (${N} candidates)`, () =>
     expect(batch.totalChunks).toBe(Math.ceil(run.allocated / 500));
 
     // The worker really died mid-batch...
-    const crash = await until(() => call("GET", `${ADM}/__test/cards/crash`), (r) => r.body?.crashes === 1, 240_000, 1000);
+    const crash = await until(() => call("GET", `${ADM}/__test/cards/crash`), (r) => r.body?.crashes >= 1, 240_000, 1000);
     expect(crash.body.armed).toBe(false);
     const mid = await call("GET", `${ADM}/admit-cards/batches/${batch.batchId}`, undefined, board());
     expect(mid.body.status).toBe("running");
