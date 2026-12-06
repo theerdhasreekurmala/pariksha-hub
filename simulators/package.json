@@ -1,0 +1,10 @@
+{
+  "name": "@ph/simulators",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --experimental-strip-types src/main.ts",
+    "test": "node --experimental-strip-types --test"
+  },
+  "dependencies": { "express": "^5.3.0" }
+}
