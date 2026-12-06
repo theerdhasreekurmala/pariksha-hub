@@ -31,19 +31,19 @@ The gateway's reverse proxy uses `node:http` directly, so no proxy library.
 | 3 | Cancel a centre (admissions) | **pass** — `s03` + `npm run scenario -- 3 --seed 42` (3,000 candidates) |
 | 4 | Card worker killed halfway (admissions) | **pass** — `s04` + `npm run scenario -- 4 --seed 42` (2,000 candidates; worker exits mid-batch via TEST kill switch, compose restarts it, BullMQ re-runs stalled chunks) |
 | 5 | Photo priority (admissions) | **pass** — `s05` + `npm run scenario -- 5 --seed 42` (4,000 candidates) |
-| 6 | Scenario 6 | **not built** |
-| 7 | Hub upload, resume, and duplicate handling (exam) | **pass** — `tests/scenarios/s07-hub-upload-resume.test.ts` + `npm run scenario -- 7 --seed 42` (commit `8eca0df`) |
-| 8 | Unreadable sheet (`?`) manual review queue (exam) | **not built** |
-| 9 | Sheet scoring run (exam) | **not built** |
-| 10 | Revised answer key, new scoring run, and per-question explain (exam) | **pass** — `tests/scenarios/s10-revised-key.test.ts` + `npm run scenario -- 10 --seed 42` (commit `de7ed89`) |
-| 11 | Exam scenario 11 (exam) | **not built** |
+| 6 | Admit card downloads while generation is running | **not built** |
+| 7 | Hub upload, resume, and duplicate handling (exam) | **pass** — `tests/scenarios/s07-hub-upload-resume.test.ts` + `npm run scenario -- 7 --seed 42` (commit `2eeb19c`) |
+| 8 | 3,000 unreadable sheets go to a manual review queue | **not built** |
+| 9 | 12,000 paid objections, upheld ones refunded exactly once | **not built** |
+| 10 | Revised answer key, new scoring run, and per-question explain (exam) | **pass** — `tests/scenarios/s10-revised-key.test.ts` + `npm run scenario -- 10 --seed 42` (commit `5f533fd`) |
+| 11 | Scoring worker crashes halfway through re-scoring | **not built** |
 | 12 | Results go live at announced minute for everyone; lookups work with scoring stopped (results + web) | **partial** — `tests/scenarios/s12-results-lookup-isolation.test.ts` + `npm run scenario -- 12 --seed 42` pass (precomputed Redis read model, 404 before `publishAt`, atomic switch at `now() >= publishAt`, candidate privacy 404, web portal served); lookups surviving `exam-api` and `admissions-api` stopped (`502` on both, `200` on `/api/results/*` and `/`) were verified externally from the host, while scores are injected via `results/__test/events` and container stop is not automated inside `runner` |
-| 13 | Scenario 13 | **not built** |
-| 14 | Scenario 14 | **not built** |
-| 15 | Scenario 15 | **not built** |
-| 16 | Unparsable sheet -> DLQ + ALERT without blocking other jobs (exam) | **not built** |
-| 17 | Scenario 17 | **not built** |
-| 18 | Scenario 18 | **not built** |
+| 13 | SMS at 100/s with 2% silent drops; unreached candidates found and reached another way | **not built** |
+| 14 | Corrected normalisation revision; departments notified, one endpoint down for a day | **not built** |
+| 15 | Late, out-of-order attendance; sheet for an absent candidate flagged, not scored | **not built** |
+| 16 | Corrupt sheet image does not block the queue and raises an alert | **not built** |
+| 17 | Event type changes shape; old and new consumer versions run side by side | **not built** |
+| 18 | Merit list deleted and rebuilt from history, matching the published one | **not built** |
 
 ## Invariant tests
 Run via `npm test` (`vitest.config.ts` includes `tests/**/*.test.ts` and `services/**/*.test.ts`, which covers `tests/invariants/`):
