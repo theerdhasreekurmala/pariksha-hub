@@ -32,16 +32,16 @@ The gateway's reverse proxy uses `node:http` directly, so no proxy library.
 | 4 | Card worker killed halfway (admissions) | **pass** — `s04` + `npm run scenario -- 4 --seed 42` (2,000 candidates; worker exits mid-batch via TEST kill switch, compose restarts it, BullMQ re-runs stalled chunks) |
 | 5 | Photo priority (admissions) | **pass** — `s05` + `npm run scenario -- 5 --seed 42` (4,000 candidates) |
 | 6 | Scenario 6 | **not built** |
-| 7 | Hub upload, resume, and duplicate handling (exam) | **not built** — scan hub simulator exists; `exam` service is hello-world |
-| 8 | Unreadable sheet (`?`) manual review queue (exam) | **not built** — `exam` service is hello-world |
-| 9 | Sheet scoring run (exam) | **not built** — `exam` service is hello-world |
-| 10 | Revised answer key, new scoring run, and per-question explain (exam) | **not built** — `exam` service is hello-world (`results` revision diffs + web UI explain fallback are implemented) |
-| 11 | Exam scenario 11 (exam) | **not built** — `exam` service is hello-world |
-| 12 | Results go live at announced minute for everyone; lookups work with scoring stopped (results + web) | **partial** — `s12` + `npm run scenario -- 12 --seed 42` pass (precomputed Redis read model, 404 before `publishAt`, atomic switch at `now() >= publishAt`, candidate privacy 404, web portal served); lookups surviving `exam-api` and `admissions-api` stopped (`502` on both, `200` on `/api/results/*` and `/`) were verified externally from the host, while scores are injected via `results/__test/events` because `exam` is not built and container stop is not automated inside `runner` |
+| 7 | Hub upload, resume, and duplicate handling (exam) | **pass** — `tests/scenarios/s07-hub-upload-resume.test.ts` + `npm run scenario -- 7 --seed 42` (commit `8eca0df`) |
+| 8 | Unreadable sheet (`?`) manual review queue (exam) | **not built** |
+| 9 | Sheet scoring run (exam) | **not built** |
+| 10 | Revised answer key, new scoring run, and per-question explain (exam) | **pass** — `tests/scenarios/s10-revised-key.test.ts` + `npm run scenario -- 10 --seed 42` (commit `de7ed89`) |
+| 11 | Exam scenario 11 (exam) | **not built** |
+| 12 | Results go live at announced minute for everyone; lookups work with scoring stopped (results + web) | **partial** — `tests/scenarios/s12-results-lookup-isolation.test.ts` + `npm run scenario -- 12 --seed 42` pass (precomputed Redis read model, 404 before `publishAt`, atomic switch at `now() >= publishAt`, candidate privacy 404, web portal served); lookups surviving `exam-api` and `admissions-api` stopped (`502` on both, `200` on `/api/results/*` and `/`) were verified externally from the host, while scores are injected via `results/__test/events` and container stop is not automated inside `runner` |
 | 13 | Scenario 13 | **not built** |
 | 14 | Scenario 14 | **not built** |
 | 15 | Scenario 15 | **not built** |
-| 16 | Unparsable sheet -> DLQ + ALERT without blocking other jobs (exam) | **not built** — `exam` service is hello-world |
+| 16 | Unparsable sheet -> DLQ + ALERT without blocking other jobs (exam) | **not built** |
 | 17 | Scenario 17 | **not built** |
 | 18 | Scenario 18 | **not built** |
 
@@ -51,3 +51,14 @@ Run via `npm test` (`vitest.config.ts` includes `tests/**/*.test.ts` and `servic
 - `tests/invariants/i05-normalisation-provenance.test.ts` — multi-shift normalisation, zero-SD shift, tie-breaking, invariant-5 provenance (`sheetId`, `imageKey`, `keyVersion`, `scoringRunId`, `normalisationVersion`), and data-driven `normalisation_versions` v2 (**pass**)
 - `tests/invariants/i06-publication-gate.test.ts` — publication gate rejects incomplete roster, provisional keys, non-empty review queue, and missing sheets; holds scheduled publish at `publishAt` when unready (**pass**)
 - `tests/invariants/i07-revisions-history.test.ts` — immutable published revisions, atomic cutoff for revision 2, candidate revision diff history, `AdmitCardInvalidated` audit trail, and outbox-relayed department/SMS/WhatsApp notifications (**pass**)
+
+## Known limitations
+- **S2 not run at 900k**: deterministic allocation was verified at 20,000 applicants (`npm run scenario -- 2 --seed 42`); `--size 900000` was not executed.
+- **S12 is partial**: `tests/scenarios/s12-results-lookup-isolation.test.ts` verifies the precomputed Redis read model, `404` before `publishAt`, atomic visibility cutoff at `now() >= publishAt`, candidate privacy, and web portal serving inside `runner`, while stopping `exam-api` and `admissions-api` (`502` on both, `200` on `/api/results/*` and `/`) was verified separately from the host rather than automated inside `runner`, and scores are seeded via `__test/events`.
+- **Laptop-hosted demo**: the full stack runs on a single laptop via Docker Compose (single Postgres, Redis, and SeaweedFS instances) rather than a multi-node production cluster.
+- **Results tests seed via `__test/events`**: `s12` and invariant tests `i05`–`i07` inject `RosterChunk`, `ScoresChunk`, and `ScoringRunCompleted` through `results/__test/events` instead of running the full `admissions` → `exam` → `results` event pipeline end-to-end.
+
+## AI use and how I checked it
+- **Lane ownership**: Claude Code, Codex, and Antigravity each owned one lane under `AGENTS.md`, working within strict per-lane folder boundaries against the shared `@ph/shared` contract.
+- **Executable verification**: every claimed pass is backed by a runnable scenario test plus `tools/runner` SQL invariant checks (`npm run scenario -- <N> --seed 42`) or an invariant/unit test under `npm test`.
+- **Audit against git history**: I reviewed the lane reports against the git history (`git log`, commits, and committed files) to confirm each scenario's actual status (`pass`, `partial`, or `not built`).
