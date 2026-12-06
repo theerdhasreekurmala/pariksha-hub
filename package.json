@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
     "scenario": "tsx tools/runner/src/cli.ts",
+    "load": "tsx tools/load/src/load.ts",
     "db:generate": "npm run db:generate --workspaces --if-present",
     "up": "docker compose up --build -d --wait",
     "down": "docker compose down -v"
