@@ -14,6 +14,7 @@ type SimulatorOptions = {
   whatsappReceiptUrl?: string;
   monotonicNow?: () => number;
   dropSms?: () => boolean;
+  scheduleWhatsappReceipt?: (delayMs: number, deliver: () => void) => void;
 };
 
 const defaultPaymentFaults: PaymentFaults = { timeout: false, duplicateCallback: false, lateCallbackMs: 0 };
@@ -71,6 +72,9 @@ export function createSimulator(options: SimulatorOptions = {}) {
   const whatsappReceiptUrl = options.whatsappReceiptUrl ?? process.env.WHATSAPP_RECEIPT_URL;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
   const dropSms = options.dropSms ?? (() => randomInt(100) < 2);
+  const scheduleWhatsappReceipt = options.scheduleWhatsappReceipt ?? ((delayMs, deliver) => {
+    setTimeout(deliver, delayMs).unref();
+  });
 
   const orders = new Map<string, PaymentOrder>();
   const paymentFaults = new Map<string, PaymentFaults>();
@@ -175,11 +179,11 @@ export function createSimulator(options: SimulatorOptions = {}) {
     checkMessage(req.body);
     const id = randomUUID();
     const correlationId = String(res.get('x-correlation-id'));
-    setTimeout(() => {
+    scheduleWhatsappReceipt(lateReceiptMs, () => {
       const receipt: Receipt = { id, status: 'delivered' };
       whatsappReceipts.set(id, receipt);
       if (whatsappReceiptUrl) void postWebhook(whatsappReceiptUrl, JSON.stringify(receipt), correlationId);
-    }, lateReceiptMs).unref();
+    });
     res.status(202).json({ id, status: 'accepted' });
   });
 

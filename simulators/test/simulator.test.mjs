@@ -28,6 +28,7 @@ async function call(base, method, path, body, headers) {
     method,
     headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
   });
   return { status: response.status, headers: response.headers, body: await response.json() };
 }
@@ -223,7 +224,10 @@ test('SMS accepts silently dropped messages and rejects the 101st send in a roll
   });
 
   now = 999;
-  for (let i = 0; i < 98; i += 1) assert.equal((await send()).status, 202);
+  for (let batch = 0; batch < 7; batch += 1) {
+    const responses = await Promise.all(Array.from({ length: 14 }, send));
+    for (const response of responses) assert.equal(response.status, 202);
+  }
   const limited = await send();
   assert.equal(limited.status, 429);
   assert.equal(limited.headers.get('retry-after'), '1');
@@ -236,21 +240,27 @@ test('SMS accepts silently dropped messages and rejects the 101st send in a roll
 test('WhatsApp exposes and posts its receipt after the configured delay', async (t) => {
   const webhooks = [];
   const webhookUrl = await serve(t, async (req, res) => {
-    webhooks.push({ body: JSON.parse(await readBytes(req)), at: performance.now() });
+    webhooks.push(JSON.parse(await readBytes(req)));
     res.writeHead(204).end();
   });
-  const base = await serve(t, createSimulator({ whatsappReceiptUrl: webhookUrl }));
+  const scheduled = [];
+  const base = await serve(t, createSimulator({
+    whatsappReceiptUrl: webhookUrl,
+    scheduleWhatsappReceipt: (delayMs, deliver) => scheduled.push({ delayMs, deliver }),
+  }));
   const lateReceiptMs = 200;
   assert.equal((await call(base, 'PUT', '/__faults/whatsapp', { lateReceiptMs })).status, 200);
-  const sentAt = performance.now();
   const sent = await call(base, 'POST', '/whatsapp/send', { to: '+1000', message: 'Hello' });
   assert.equal(sent.status, 202);
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].delayMs, lateReceiptMs);
   const receiptPath = `/whatsapp/receipts/${sent.body.id}`;
   assert.equal((await call(base, 'GET', receiptPath)).status, 404);
+  assert.equal(webhooks.length, 0);
+  scheduled[0].deliver();
   await waitFor(() => webhooks.length === 1, 'Expected a WhatsApp receipt webhook');
-  assert.ok(webhooks[0].at >= sentAt + lateReceiptMs - 5);
-  assert.deepEqual(webhooks[0].body, { id: sent.body.id, status: 'delivered' });
-  assert.deepEqual((await call(base, 'GET', receiptPath)).body, webhooks[0].body);
+  assert.deepEqual(webhooks[0], { id: sent.body.id, status: 'delivered' });
+  assert.deepEqual((await call(base, 'GET', receiptPath)).body, webhooks[0]);
 });
 
 test('department submissions fail during an outage and recover when it is cleared', async (t) => {
