@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
 import { HttpError, createApp, listen, log, onShutdown, signToken, type Role } from "@ph/shared";
+import { withPublicDemo } from "./public-demo.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -86,5 +87,5 @@ if (existsSync(webDist)) {
   log.info({ webDist }, "serving web build");
 }
 
-const server = await listen(app);
+const server = await listen(process.env.PUBLIC_DEMO === "1" ? withPublicDemo(app) : app);
 onShutdown(() => new Promise((r) => server.close(r)));

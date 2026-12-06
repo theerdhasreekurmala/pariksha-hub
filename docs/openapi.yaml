@@ -1,0 +1,719 @@
+openapi: 3.1.0
+info:
+  title: ParikshaHub API
+  version: 1.0.0
+  description: |
+    Gateway routes for admissions, exam, and results. The gateway forwards the
+    request path below each service prefix and preserves the request body.
+    Routes tagged Test hooks require TEST_MODE=1 and return 404 at the gateway
+    when PUBLIC_DEMO=1. Authenticated operations list their permitted roles.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      tags: [Gateway]
+      summary: Check gateway health
+      security: []
+      responses: { '200': { $ref: '#/components/responses/Health' } }
+  /api/login:
+    post:
+      tags: [Gateway]
+      summary: Sign in with a demo account
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: Bearer token and account identity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, role, sub]
+                properties:
+                  token: { type: string }
+                  role: { type: string, enum: [candidate, board, hub, department, reviewer] }
+                  sub: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+
+  /api/admissions:
+    get:
+      tags: [Admissions]
+      summary: Get admissions service information
+      security: []
+      responses: { '200': { $ref: '#/components/responses/Object' } }
+  /api/admissions/health:
+    get:
+      tags: [Admissions]
+      summary: Check admissions readiness
+      security: []
+      responses: { '200': { $ref: '#/components/responses/Health' }, '503': { $ref: '#/components/responses/Error' } }
+  /api/admissions/applications:
+    post:
+      tags: [Admissions]
+      summary: Submit the signed-in candidate's application
+      description: Candidate only. A repeat submission returns the existing application.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fullName, dob, prefs]
+              properties:
+                fullName: { type: string, minLength: 1, maxLength: 120 }
+                dob: { type: string, format: date }
+                prefs: { type: array, minItems: 3, maxItems: 3, items: { type: string, minLength: 1 }, description: City names in order of preference }
+                category: { type: string, enum: [GEN, OBC, SC, ST, EWS], default: GEN }
+                needsAccessible: { type: boolean, default: false }
+      responses:
+        '200': { description: Existing application, content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } } }
+        '201': { description: Application created, content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /api/admissions/applications/me:
+    get:
+      tags: [Admissions]
+      summary: Get the signed-in candidate's application
+      description: Candidate only.
+      responses: { '200': { description: Application, content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } } }, default: { $ref: '#/components/responses/Error' } }
+  /api/admissions/applications/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Admissions]
+      summary: Get an application and its active seat
+      description: Application owner, board, reviewer, or department.
+      responses: { '200': { description: Application and seat or null, content: { application/json: { schema: { $ref: '#/components/schemas/Application' } } } }, default: { $ref: '#/components/responses/Error' } }
+  /api/admissions/applications/{id}/pay:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Admissions]
+      summary: Start or reuse payment for an application
+      description: Application owner only. Fee waivers return without an order.
+      responses:
+        '200': { description: Paid or waived, content: { application/json: { schema: { $ref: '#/components/schemas/PayResult' } } } }
+        '202': { description: Payment pending, content: { application/json: { schema: { $ref: '#/components/schemas/PayResult' } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /api/admissions/applications/{id}/payment:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Admissions]
+      summary: Read payment status, order, and ledger
+      description: Application owner, board, reviewer, or department.
+      responses:
+        '200':
+          description: Payment status and ledger
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  applicationId: { type: string }
+                  status: { type: string, enum: [unpaid, pending, paid, waived] }
+                  feeWaived: { type: boolean }
+                  amount: { type: integer, description: Fee amount in paise }
+                  order: { type: [object, 'null'] }
+                  ledger: { type: array, items: { type: object } }
+        default: { $ref: '#/components/responses/Error' }
+  /api/admissions/payments/callback:
+    post:
+      tags: [Admissions]
+      summary: Receive a payment provider callback
+      description: The HMAC-SHA256 is verified against the exact request body bytes.
+      security: [{ paymentSignature: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, status, amount]
+              properties:
+                orderId: { type: string }
+                status: { type: string }
+                amount: { type: integer }
+      responses: { '200': { $ref: '#/components/responses/Object' }, '401': { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admissions/applications/{id}/photo:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    put:
+      tags: [Admissions]
+      summary: Upload a new candidate photo
+      description: Application owner only. Send raw bytes up to 2 MB with the image media type.
+      requestBody:
+        required: true
+        content:
+          image/*: { schema: { type: string, format: binary } }
+          application/octet-stream: { schema: { type: string, format: binary } }
+      responses: { '202': { description: Photo accepted and card reissue queued, content: { application/json: { schema: { type: object } } } }, default: { $ref: '#/components/responses/Error' } }
+  /api/admissions/applications/{id}/admit-card:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Admissions]
+      summary: Read admit card status and history
+      description: Application owner, board, reviewer, or department.
+      responses:
+        '200':
+          description: Card status, current card, and previous versions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  candidateId: { type: string }
+                  status: { type: string, enum: [ready, not-generated] }
+                  current: { type: [object, 'null'] }
+                  history: { type: array, items: { type: object } }
+        default: { $ref: '#/components/responses/Error' }
+  /api/admissions/applications/{id}/admit-card.pdf:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Admissions]
+      summary: Download the current admit card PDF
+      description: Application owner, board, reviewer, or department.
+      responses:
+        '200': { description: Admit card PDF, content: { application/pdf: { schema: { type: string, format: binary } } } }
+        '404': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/admissions/verify/{cardId}:
+    parameters: [{ in: path, name: cardId, required: true, schema: { type: string } }]
+    get:
+      tags: [Admissions]
+      summary: Verify an admit card
+      description: Returns card validity, centre, shift, and masked candidate name.
+      security: []
+      responses: { '200': { $ref: '#/components/responses/Object' }, '404': { $ref: '#/components/responses/Error' } }
+  /api/admissions/admit-cards/batches:
+    post:
+      tags: [Admissions]
+      summary: Queue admit card generation for the active allocation
+      description: Board only.
+      responses:
+        '202':
+          description: Generation batch queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  batchId: { type: string }
+                  totalCandidates: { type: integer }
+                  totalChunks: { type: integer }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/admissions/admit-cards/batches/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Admissions]
+      summary: Read card batch status and progress
+      description: Board, reviewer, or department.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admissions/allocation/runs:
+    post:
+      tags: [Admissions]
+      summary: Queue a seat allocation run
+      description: Board only. A dry run computes the allocation without replacing active seating.
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { dryRun: { type: boolean, default: false } } }
+      responses:
+        '202': { description: Run queued, content: { application/json: { schema: { type: object, properties: { runId: { type: string }, status: { const: queued } } } } } }
+        default: { $ref: '#/components/responses/Error' }
+  /api/admissions/allocation/runs/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Admissions]
+      summary: Get allocation status, counts, and digest
+      description: Board, reviewer, or department.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admissions/centres:
+    get:
+      tags: [Admissions]
+      summary: List exam centres
+      description: Board, reviewer, or department. Includes inactive centres.
+      responses: { '200': { $ref: '#/components/responses/Array' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admissions/centres/{id}/cancel:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Admissions]
+      summary: Cancel a centre and queue reallocation
+      description: Board only.
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { reason: { type: string, minLength: 1, default: cancelled } } }
+      responses: { '202': { description: Reallocation queued, content: { application/json: { schema: { type: object, properties: { centreId: { type: string }, runId: { type: string } } } } } }, default: { $ref: '#/components/responses/Error' } }
+
+  /api/exam:
+    get:
+      tags: [Exam]
+      summary: Get exam service information
+      security: []
+      responses: { '200': { $ref: '#/components/responses/Object' } }
+  /api/exam/health:
+    get:
+      tags: [Exam]
+      summary: Check exam readiness
+      security: []
+      responses: { '200': { $ref: '#/components/responses/Health' }, '503': { $ref: '#/components/responses/Error' } }
+  /api/exam/hub/batches:
+    post:
+      tags: [Exam]
+      summary: Register a scan hub batch manifest
+      description: Hub or board. An identical manifest is idempotent. A changed manifest for an existing batch ID returns 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [batchId, sheets]
+              properties:
+                batchId: { type: string, minLength: 1, maxLength: 200 }
+                sheets:
+                  type: array
+                  minItems: 1
+                  maxItems: 100000
+                  items:
+                    type: object
+                    required: [sheetNo, sha256]
+                    properties:
+                      sheetNo: { type: integer, minimum: 1 }
+                      sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        '200': { $ref: '#/components/responses/BatchStatus' }
+        '201': { $ref: '#/components/responses/BatchStatus' }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/exam/hub/batches/{batchId}:
+    parameters: [{ $ref: '#/components/parameters/BatchId' }]
+    get:
+      tags: [Exam]
+      summary: List received and missing sheet numbers
+      description: Hub or board.
+      responses: { '200': { $ref: '#/components/responses/BatchStatus' }, default: { $ref: '#/components/responses/Error' } }
+  /api/exam/hub/batches/{batchId}/sheets/{sheetNo}:
+    parameters:
+      - $ref: '#/components/parameters/BatchId'
+      - { in: path, name: sheetNo, required: true, schema: { type: integer, minimum: 1 } }
+    put:
+      tags: [Exam]
+      summary: Upload a raw sheet and verify its manifest hash
+      description: Hub or board. Send UTF-8 JSON bytes with candidateId, shift, and 150 answers from A, B, C, D, hyphen, or question mark. Hash the exact bytes.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: { schema: { type: string, format: binary } }
+      responses:
+        '200': { description: Sheet was already received, content: { application/json: { schema: { type: object } } } }
+        '201': { description: Sheet stored, content: { application/json: { schema: { type: object } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /api/exam/keys:
+    post:
+      tags: [Exam]
+      summary: Create an immutable shift answer key version
+      description: Board only. Replaying identical content returns 200.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shift, version, answers]
+              properties:
+                shift: { type: string, enum: [S1, S2, S3] }
+                version: { type: integer, minimum: 1 }
+                answers: { type: string, pattern: '^[ABCD]{150}$' }
+                multi: { type: object, additionalProperties: { type: string, pattern: '^[ABCD]{1,4}$' }, description: Accepted answers by question number }
+                dropped: { type: array, items: { type: integer, minimum: 1, maximum: 150 } }
+      responses: { '200': { $ref: '#/components/responses/Object' }, '201': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/exam/scoring/runs:
+    post:
+      tags: [Exam]
+      summary: Start scoring with an answer key version for each shift
+      description: Board only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [keyVersions]
+              properties:
+                keyVersions: { $ref: '#/components/schemas/KeyVersions' }
+                final: { type: boolean, default: false }
+      responses:
+        '202':
+          description: Run ID, sheet and chunk counts, and pending review count
+          content: { application/json: { schema: { type: object } } }
+        default: { $ref: '#/components/responses/Error' }
+  /api/exam/scoring/runs/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Exam]
+      summary: Read a scoring run
+      description: Board, reviewer, or department.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/exam/candidates/{id}/explain:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Exam]
+      summary: Compare per-question marks between two scoring runs
+      description: Candidate owner, board, reviewer, or department. Marks and deltas are integer quarter-points.
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, minLength: 1 } }
+        - { name: to, in: query, required: true, schema: { type: string, minLength: 1 } }
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+
+  /api/results:
+    get:
+      tags: [Results]
+      summary: Get results service information
+      security: []
+      responses: { '200': { $ref: '#/components/responses/Object' } }
+  /api/results/health:
+    get:
+      tags: [Results]
+      summary: Check results readiness
+      security: []
+      responses: { '200': { $ref: '#/components/responses/Health' }, '503': { $ref: '#/components/responses/Error' } }
+  /api/results/me:
+    get:
+      tags: [Results]
+      summary: Read the signed-in candidate's latest published result
+      description: Candidate only. A result is visible at or after its publication time.
+      responses: { '200': { $ref: '#/components/responses/Object' }, '404': { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/candidates/{candidateId}:
+    parameters: [{ $ref: '#/components/parameters/CandidateId' }]
+    get:
+      tags: [Results]
+      summary: Get a candidate result and its scoring provenance
+      description: Candidate owner, board, reviewer, or department. Defaults to the latest visible revision.
+      parameters: [{ $ref: '#/components/parameters/RevisionQuery' }]
+      responses: { '200': { $ref: '#/components/responses/Object' }, '404': { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/candidates/{candidateId}/history:
+    parameters: [{ $ref: '#/components/parameters/CandidateId' }]
+    get:
+      tags: [Results]
+      summary: Read a candidate's published result history
+      description: Candidate owner, board, reviewer, or department.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/candidates/{candidateId}/revisions:
+    parameters: [{ $ref: '#/components/parameters/CandidateId' }]
+    get:
+      tags: [Results]
+      summary: Read a candidate's published revisions
+      description: Candidate owner, board, reviewer, or department. Alias of the candidate history route.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/candidates/{candidateId}/invalidations:
+    parameters: [{ $ref: '#/components/parameters/CandidateId' }]
+    get:
+      tags: [Results]
+      summary: List admit card invalidations for a candidate
+      description: Candidate owner, board, or reviewer.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/summary:
+    get:
+      tags: [Results]
+      summary: Read the latest visible revision summary
+      description: Candidate, board, reviewer, or department.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/merit:
+    get:
+      tags: [Results]
+      summary: Read a page of the published merit list
+      description: Board, reviewer, or department.
+      parameters:
+        - $ref: '#/components/parameters/RevisionQuery'
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 50 } }
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/revisions:
+    get:
+      tags: [Results]
+      summary: List result revision metadata
+      description: Board, reviewer, or department. Only the board sees scheduled revisions before publication.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/revisions/{revision}:
+    parameters: [{ name: revision, in: path, required: true, schema: { type: integer, minimum: 1 } }]
+    get:
+      tags: [Results]
+      summary: Get result revision metadata
+      description: Board, reviewer, or department. Only the board sees scheduled revisions before publication.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/gate:
+    get:
+      tags: [Results]
+      summary: Evaluate publication readiness
+      description: Board only.
+      parameters:
+        - { name: rosterRunId, in: query, schema: { type: string } }
+        - { name: scoringRunId, in: query, schema: { type: string } }
+        - { name: normalisationVersion, in: query, schema: { type: integer, minimum: 1 } }
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/status:
+    get:
+      tags: [Results]
+      summary: Inspect runs, revisions, schedules, and the publication gate
+      description: Board only.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/publish:
+    post:
+      tags: [Results]
+      summary: Publish an immutable result revision
+      description: Board only. Returns 409 when the publication gate fails.
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: '#/components/schemas/PublishInput' } }
+      responses: { '201': { $ref: '#/components/responses/Object' }, '409': { $ref: '#/components/responses/Error' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/publications/schedule:
+    post:
+      tags: [Results]
+      summary: Schedule a publication gate check for the announced time
+      description: Board only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/PublishInput'
+                - { type: object, required: [publishAt] }
+      responses: { '201': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/publications/schedules:
+    get:
+      tags: [Results]
+      summary: List recent publication schedules
+      description: Board only.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/publications/check:
+    post:
+      tags: [Results]
+      summary: Process due publication schedules
+      description: Board only.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/normalisation/versions:
+    get:
+      tags: [Results]
+      summary: List normalisation versions
+      description: Board, reviewer, or department.
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+    post:
+      tags: [Results]
+      summary: Register a normalisation version
+      description: Board only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, params]
+              properties:
+                version: { type: integer, minimum: 1 }
+                name: { type: string, minLength: 1 }
+                formula: { type: string, minLength: 1, default: z_score_population }
+                description: { type: string, default: '' }
+                active: { type: boolean, default: false }
+                params:
+                  type: object
+                  properties:
+                    sdType: { type: string, enum: [population, sample], default: population }
+                    roundMode: { type: string, enum: [half_away_from_zero, half_even], default: half_away_from_zero }
+                    decimals: { type: integer, minimum: 0, maximum: 6, default: 2 }
+                    zeroSdFallback: { type: string, enum: [overall_mean, raw], default: overall_mean }
+                    scaleMultiplier: { type: number, exclusiveMinimum: 0, default: 1 }
+                    offset: { type: number, default: 0 }
+      responses: { '201': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/results/notifications:
+    get:
+      tags: [Results]
+      summary: List notification deliveries
+      description: Board only.
+      parameters: [{ $ref: '#/components/parameters/RevisionQuery' }]
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+
+  /__test/clock:
+    post: &testClock
+      tags: [Test hooks]
+      summary: Set the simulated clock offset in milliseconds
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [offsetMs], properties: { offsetMs: { type: number } } }
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admissions/__test/clock:
+    post: *testClock
+  /api/exam/__test/clock:
+    post: *testClock
+  /api/results/__test/clock:
+    post: *testClock
+  /api/admissions/__test/seed:
+    post:
+      tags: [Test hooks]
+      summary: Replace admissions scenario fixtures
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                applicants: { type: integer, minimum: 1, maximum: 1000000, default: 100 }
+                centres: { type: integer, minimum: 1, maximum: 5000, default: 10 }
+                seed: { type: integer, default: 42 }
+                paid: { type: boolean, default: true }
+                waiverRate: { type: number, minimum: 0, maximum: 1, default: 0.1 }
+                accessibleRate: { type: number, minimum: 0, maximum: 1, default: 0.03 }
+                capacityFactor: { type: number, minimum: 0.1, maximum: 10, default: 1.15 }
+                tag: { type: string, pattern: '^[a-z0-9]{0,16}$', default: '' }
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admissions/__test/cards/crash:
+    get:
+      tags: [Test hooks]
+      summary: Check card worker crash injection status
+      security: []
+      responses: { '200': { $ref: '#/components/responses/Object' } }
+    post:
+      tags: [Test hooks]
+      summary: Arm a card worker crash after a given number of cards
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [afterCards], properties: { afterCards: { type: integer, minimum: 1 } } }
+      responses: { '200': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+  /api/admissions/__test/shifts:
+    get:
+      tags: [Test hooks]
+      summary: List the configured shifts
+      security: []
+      responses: { '200': { $ref: '#/components/responses/Array' } }
+  /api/exam/__test/reset:
+    post:
+      tags: [Test hooks]
+      summary: Reset exam scenario state
+      security: []
+      responses: { '200': { $ref: '#/components/responses/Object' } }
+  /api/results/__test/reset:
+    post:
+      tags: [Test hooks]
+      summary: Reset results scenario state and clock offset
+      security: []
+      responses: { '200': { $ref: '#/components/responses/Object' } }
+  /api/results/__test/events:
+    post:
+      tags: [Test hooks]
+      summary: Inject an event into results
+      security: []
+      parameters: [{ name: mode, in: query, schema: { type: string, enum: [direct, queue], default: queue } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, data]
+              properties:
+                type: { type: string }
+                version: { type: integer, default: 1 }
+                data: {}
+                id: { type: string, format: uuid }
+                occurredAt: { type: string, format: date-time }
+                correlationId: { type: string }
+                allowDuplicateJob: { type: boolean, default: false }
+      responses: { '200': { $ref: '#/components/responses/Object' }, '202': { $ref: '#/components/responses/Object' }, default: { $ref: '#/components/responses/Error' } }
+
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+    paymentSignature: { type: apiKey, in: header, name: x-payment-signature }
+  parameters:
+    Id: { in: path, name: id, required: true, schema: { type: string } }
+    BatchId: { in: path, name: batchId, required: true, schema: { type: string } }
+    CandidateId: { in: path, name: candidateId, required: true, schema: { type: string } }
+    RevisionQuery: { in: query, name: revision, schema: { type: integer, minimum: 1 } }
+  responses:
+    Object:
+      description: Successful JSON response
+      content: { application/json: { schema: { type: object } } }
+    Array:
+      description: Successful JSON list
+      content: { application/json: { schema: { type: array, items: {} } } }
+    Health:
+      description: Service is ready
+      content:
+        application/json:
+          schema: { type: object, properties: { status: { const: ok }, service: { type: string } } }
+    BatchStatus:
+      description: Manifest progress
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              batchId: { type: string }
+              received: { type: array, items: { type: integer } }
+              missing: { type: array, items: { type: integer } }
+    Error:
+      description: Request failed
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message, correlationId]
+            properties:
+              code: { type: string }
+              message: { type: string }
+              correlationId: { type: string }
+              details: {}
+  schemas:
+    Application:
+      type: object
+      properties:
+        id: { type: string }
+        candidateId: { type: string }
+        fullName: { type: string }
+        dob: { type: string, format: date }
+        paymentStatus: { type: string, enum: [unpaid, pending, paid, waived] }
+        seat: { type: [object, 'null'] }
+    PayResult:
+      type: object
+      properties:
+        status: { type: string, enum: [pending, paid, waived] }
+        orderId: { type: [string, 'null'] }
+        amount: { type: integer }
+    KeyVersions:
+      type: object
+      required: [S1, S2, S3]
+      properties:
+        S1: { type: integer, minimum: 1 }
+        S2: { type: integer, minimum: 1 }
+        S3: { type: integer, minimum: 1 }
+    PublishInput:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1 }
+        publishAt: { type: string, format: date-time }
+        rosterRunId: { type: string, minLength: 1 }
+        scoringRunId: { type: string, minLength: 1 }
+        normalisationVersion: { type: integer, minimum: 1 }

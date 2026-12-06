@@ -1,0 +1,8 @@
+{
+  "name": "@ph/deploy",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo:seed": "node --experimental-strip-types demo-seed.ts"
+  }
+}
