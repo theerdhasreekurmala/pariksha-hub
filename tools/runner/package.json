@@ -1,0 +1,7 @@
+{
+  "name": "@ph/runner",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "tsx src/cli.ts" },
+  "dependencies": { "@ph/shared": "*" }
+}
